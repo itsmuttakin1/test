@@ -28,6 +28,7 @@ export const MediaImage: React.FC<MediaImageProps> = ({
 
     return (
       <div
+        onContextMenu={(e) => e.preventDefault()}
         className={`flex flex-col items-center justify-center bg-[#151821] text-slate-400 select-none overflow-hidden ${className}`}
         role="img"
         aria-label={alt}
@@ -57,8 +58,10 @@ export const MediaImage: React.FC<MediaImageProps> = ({
       alt={alt}
       referrerPolicy="no-referrer"
       loading="lazy"
+      draggable={false}
+      onContextMenu={(e) => e.preventDefault()}
       onError={() => setFailed(true)}
-      className={className}
+      className={`select-none ${className}`}
     />
   );
 };

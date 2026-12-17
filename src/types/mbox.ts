@@ -1,31 +1,33 @@
-export type RawQualityUrls =
-  | Record<string, string>
-  | Array<{
-      quality?: string;
-      label?: string;
-      name?: string;
-      resolution?: string;
-      url?: string;
-      streamUrl?: string;
-      videoUrl?: string;
-    }>
-  | null
-  | undefined;
+export type StreamType = 'hls' | 'file' | 'dash';
 
-export interface QualityOption {
+export interface StreamQuality {
   label: string;
-  url: string;
+  playUrl: string;
+  streamType?: StreamType | string;
 }
+
+export interface KeyPermissions {
+  tv: boolean;
+  movie: boolean;
+  anime: boolean;
+}
+
+export type MBoxErrorCode =
+  | 'PAUSED'
+  | 'EXPIRED'
+  | 'DOMAIN_LOCKED'
+  | 'PERMISSION_DENIED'
+  | 'MISSING_KEY'
+  | 'UNKNOWN';
 
 export interface Channel {
   id: string | number;
   name: string;
   category?: string;
   logoUrl?: string;
-  streamUrl: string;
-  qualityUrls?: RawQualityUrls;
-  userAgent?: string;
-  referer?: string;
+  playUrl: string;
+  streamType?: StreamType | string;
+  qualities?: StreamQuality[];
   featured?: boolean;
 }
 
@@ -40,14 +42,13 @@ export interface Movie {
   title: string;
   posterUrl?: string;
   bannerUrl?: string;
-  videoUrl: string;
-  subtitleUrl?: string;
-  qualityUrls?: RawQualityUrls;
+  playUrl: string;
+  streamType?: StreamType | string;
+  qualities?: StreamQuality[];
+  subtitlePlayUrl?: string;
   genre?: string | string[];
   year?: string | number;
   description?: string;
-  userAgent?: string;
-  referer?: string;
 }
 
 export interface AnimeSeries {
@@ -66,11 +67,10 @@ export interface AnimeEpisode {
   title: string;
   season?: number | string;
   episode?: number | string;
-  videoUrl: string;
-  qualityUrls?: RawQualityUrls;
-  subtitleUrl?: string;
-  userAgent?: string;
-  referer?: string;
+  playUrl: string;
+  streamType?: StreamType | string;
+  qualities?: StreamQuality[];
+  subtitlePlayUrl?: string;
 }
 
 export interface SearchResults {
@@ -81,6 +81,7 @@ export interface SearchResults {
 
 export interface KeyInfo {
   owner: string;
+  permissions: KeyPermissions;
   expiryDate: string;
   daysLeft: string;
   requestCount: string;
@@ -93,10 +94,9 @@ export interface PlaybackItem {
   id: string | number;
   title: string;
   subtitle?: string;
-  streamUrl: string;
-  qualityUrls?: RawQualityUrls;
-  subtitleUrl?: string;
-  userAgent?: string;
-  referer?: string;
+  playUrl: string;
+  streamType: StreamType;
+  qualities?: StreamQuality[];
+  subtitlePlayUrl?: string;
   posterUrl?: string;
 }

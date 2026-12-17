@@ -1,12 +1,19 @@
 import React from 'react';
 import { AlertCircle, Loader2, Play, Search, X } from 'lucide-react';
 import { formatGenres } from '../services/mboxApi';
-import { AnimeSeries, Channel, Movie, SearchResults } from '../types/mbox';
+import {
+  AnimeSeries,
+  Channel,
+  KeyPermissions,
+  Movie,
+  SearchResults,
+} from '../types/mbox';
 import { MediaImage } from './MediaImage';
 
 interface SearchResultsViewProps {
   query: string;
   results: SearchResults;
+  permissions: KeyPermissions;
   loading: boolean;
   error: string | null;
   onClear: () => void;
@@ -18,6 +25,7 @@ interface SearchResultsViewProps {
 export const SearchResultsView: React.FC<SearchResultsViewProps> = ({
   query,
   results,
+  permissions,
   loading,
   error,
   onClear,
@@ -25,11 +33,23 @@ export const SearchResultsView: React.FC<SearchResultsViewProps> = ({
   onSelectMovie,
   onSelectAnime,
 }) => {
+  const visibleChannels = permissions.tv ? results.channels : [];
+  const visibleMovies = permissions.movie ? results.movies : [];
+  const visibleAnime = permissions.anime ? results.anime : [];
+
   const totalCount =
-    results.channels.length + results.movies.length + results.anime.length;
+    visibleChannels.length + visibleMovies.length + visibleAnime.length;
+
+  const permittedNames = [
+    permissions.tv ? 'Live TV' : null,
+    permissions.movie ? 'Movies' : null,
+    permissions.anime ? 'Anime' : null,
+  ]
+    .filter(Boolean)
+    .join(', ');
 
   return (
-    <div className="space-y-8">
+    <div className="space-y-8 select-none" onContextMenu={(e) => e.preventDefault()}>
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-white/10 pb-4">
         <div>
           <h2 className="text-lg font-bold text-white">
@@ -37,7 +57,8 @@ export const SearchResultsView: React.FC<SearchResultsViewProps> = ({
           </h2>
           {!loading && !error && (
             <p className="text-xs text-slate-400 mt-0.5 tabular-nums">
-              {totalCount} {totalCount === 1 ? 'match' : 'matches'} across Live TV, Movies, and Anime
+              {totalCount} {totalCount === 1 ? 'match' : 'matches'}
+              {permittedNames ? ` in ${permittedNames}` : ''}
             </p>
           )}
         </div>
@@ -77,13 +98,13 @@ export const SearchResultsView: React.FC<SearchResultsViewProps> = ({
         </div>
       )}
 
-      {!loading && !error && results.channels.length > 0 && (
+      {!loading && !error && visibleChannels.length > 0 && (
         <section className="space-y-3">
           <h3 className="text-sm font-semibold text-slate-200">
-            Live TV ({results.channels.length})
+            Live TV ({visibleChannels.length})
           </h3>
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-4">
-            {results.channels.map((ch) => (
+            {visibleChannels.map((ch) => (
               <button
                 key={ch.id}
                 type="button"
@@ -110,13 +131,13 @@ export const SearchResultsView: React.FC<SearchResultsViewProps> = ({
         </section>
       )}
 
-      {!loading && !error && results.movies.length > 0 && (
+      {!loading && !error && visibleMovies.length > 0 && (
         <section className="space-y-3">
           <h3 className="text-sm font-semibold text-slate-200">
-            Movies ({results.movies.length})
+            Movies ({visibleMovies.length})
           </h3>
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-4">
-            {results.movies.map((movie) => (
+            {visibleMovies.map((movie) => (
               <button
                 key={movie.id}
                 type="button"
@@ -146,13 +167,13 @@ export const SearchResultsView: React.FC<SearchResultsViewProps> = ({
         </section>
       )}
 
-      {!loading && !error && results.anime.length > 0 && (
+      {!loading && !error && visibleAnime.length > 0 && (
         <section className="space-y-3">
           <h3 className="text-sm font-semibold text-slate-200">
-            Anime ({results.anime.length})
+            Anime ({visibleAnime.length})
           </h3>
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-4">
-            {results.anime.map((series) => (
+            {visibleAnime.map((series) => (
               <button
                 key={series.id}
                 type="button"

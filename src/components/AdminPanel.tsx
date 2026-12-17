@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
+  Check,
   CheckCircle2,
   Eye,
   EyeOff,
@@ -12,8 +13,9 @@ import {
   RotateCcw,
   Save,
   ShieldCheck,
+  X,
 } from 'lucide-react';
-import { fetchKeyInfo } from '../services/mboxApi';
+import { fetchKeyInfo, MBoxApiError } from '../services/mboxApi';
 import {
   DEFAULT_API_URL,
   getAdminPassword,
@@ -28,9 +30,13 @@ import { KeyInfo } from '../types/mbox';
 
 interface AdminPanelProps {
   onNavigateHome: () => void;
+  onKeyVerified?: (info: KeyInfo) => void;
 }
 
-export const AdminPanel: React.FC<AdminPanelProps> = ({ onNavigateHome }) => {
+export const AdminPanel: React.FC<AdminPanelProps> = ({
+  onNavigateHome,
+  onKeyVerified,
+}) => {
   const [authenticated, setAuthenticated] = useState<boolean>(() =>
     isAdminAuthenticated()
   );
@@ -70,14 +76,19 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onNavigateHome }) => {
     try {
       const info = await fetchKeyInfo(urlToTest, trimmedKey);
       setKeyInfo(info);
+      onKeyVerified?.(info);
     } catch (err) {
-      setTestError((err as Error).message || 'Failed to verify API key.');
+      if (err instanceof MBoxApiError && err.code === 'DOMAIN_LOCKED') {
+        setTestError(err.message);
+      } else {
+        setTestError((err as Error).message || 'Failed to verify API key.');
+      }
     } finally {
       setTesting(false);
     }
   };
 
-  // Automatically check existing saved key when opening authenticated panel
+  // Automatically check existing saved key once when opening authenticated panel
   useEffect(() => {
     if (authenticated && initialConfig.apiKey) {
       runKeyTest(initialConfig.apiUrl, initialConfig.apiKey);
@@ -161,7 +172,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onNavigateHome }) => {
               className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-400 hover:text-white transition-colors"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
-              Back to Streaming
+              Back to Abox
             </a>
           </div>
 
@@ -170,9 +181,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onNavigateHome }) => {
               <Lock className="w-5 h-5" />
             </div>
             <div>
-              <h1 className="text-lg font-bold text-white">Admin Panel</h1>
+              <h1 className="text-lg font-bold text-white">Abox Admin</h1>
               <p className="text-xs text-slate-400">
-                Enter your admin password to manage API credentials.
+                Enter your admin password to manage API settings.
               </p>
             </div>
           </div>
@@ -222,7 +233,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onNavigateHome }) => {
               type="submit"
               className="w-full py-2.5 px-4 rounded-lg bg-rose-600 hover:bg-rose-500 text-sm font-semibold text-white transition-colors cursor-pointer"
             >
-              Unlock Admin Panel
+              Unlock Admin
             </button>
           </form>
         </div>
@@ -245,13 +256,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onNavigateHome }) => {
               className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-300 hover:text-white transition-colors whitespace-nowrap shrink-0"
             >
               <ArrowLeft className="w-4 h-4" />
-              Back to Site
+              Back to Abox
             </a>
             <span className="text-slate-700" aria-hidden="true">
               /
             </span>
             <h1 className="text-base font-bold text-white truncate">
-              M BOX Admin Settings
+              Abox Admin Settings
             </h1>
           </div>
 
@@ -261,7 +272,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onNavigateHome }) => {
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-white/10 bg-white/5 hover:bg-white/10 text-xs font-medium text-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <LogOut className="w-3.5 h-3.5" />
-            Lock Panel
+            Lock Admin
           </button>
         </div>
       </header>
@@ -269,15 +280,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onNavigateHome }) => {
       <main className="max-w-5xl mx-auto px-4 sm:px-6 py-8 space-y-8">
         {/* API Configuration & Key Verification */}
         <section className="rounded-xl border border-white/10 bg-[#12151D] p-5 sm:p-6 space-y-6">
-          <div className="flex flex-wrap items-start justify-between gap-4 border-b border-white/10 pb-4">
-            <div>
-              <h2 className="text-base font-semibold text-white">
-                M BOX API Connection
-              </h2>
-              <p className="text-xs text-slate-400 mt-1">
-                Configure your API Base URL and API Key. Saved locally in your browser and applied immediately to the streaming portal.
-              </p>
-            </div>
+          <div className="border-b border-white/10 pb-4">
+            <h2 className="text-base font-semibold text-white">
+              Abox Streaming API Connection
+            </h2>
+            <p className="text-xs text-slate-400 mt-1">
+              Paste your M BOX API Base URL and API Key. Saved in browser storage and applied immediately across Abox.
+            </p>
           </div>
 
           <form onSubmit={handleSaveAndTest} className="space-y-4">
@@ -364,7 +373,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onNavigateHome }) => {
                 }}
                 className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg border border-white/10 bg-white/5 hover:bg-white/10 text-sm font-medium text-slate-200 transition-colors"
               >
-                Open Streaming Portal
+                Open Abox
               </a>
 
               {saveMessage && (
@@ -397,16 +406,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onNavigateHome }) => {
                 </h3>
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 pt-1">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
                 <div className="rounded-lg border border-white/10 bg-[#0A0B0F] p-3.5">
-                  <p className="text-[11px] font-medium text-slate-400">Key Owner</p>
+                  <p className="text-[11px] font-medium text-slate-400">Owner</p>
                   <p className="text-sm font-semibold text-white mt-1 truncate">
                     {keyInfo.owner}
                   </p>
                 </div>
 
                 <div className="rounded-lg border border-white/10 bg-[#0A0B0F] p-3.5">
-                  <p className="text-[11px] font-medium text-slate-400">Expiry Date</p>
+                  <p className="text-[11px] font-medium text-slate-400">Expiry</p>
                   <p className="text-sm font-semibold text-white mt-1 tabular-nums">
                     {keyInfo.expiryDate}
                   </p>
@@ -426,6 +435,47 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onNavigateHome }) => {
                   </p>
                 </div>
               </div>
+
+              {/* Permissions Row */}
+              <div className="rounded-lg border border-white/10 bg-[#0A0B0F] p-3.5">
+                <p className="text-[11px] font-medium text-slate-400 mb-2">
+                  Key Permissions
+                </p>
+                <div className="flex flex-wrap items-center gap-6 text-xs">
+                  <span className="inline-flex items-center gap-1.5 font-medium text-slate-200">
+                    {keyInfo.permissions.tv ? (
+                      <Check className="w-3.5 h-3.5 text-emerald-400" />
+                    ) : (
+                      <X className="w-3.5 h-3.5 text-slate-500" />
+                    )}
+                    <span className={keyInfo.permissions.tv ? 'text-white' : 'text-slate-500'}>
+                      Live TV ({keyInfo.permissions.tv ? 'Allowed' : 'Disabled'})
+                    </span>
+                  </span>
+
+                  <span className="inline-flex items-center gap-1.5 font-medium text-slate-200">
+                    {keyInfo.permissions.movie ? (
+                      <Check className="w-3.5 h-3.5 text-emerald-400" />
+                    ) : (
+                      <X className="w-3.5 h-3.5 text-slate-500" />
+                    )}
+                    <span className={keyInfo.permissions.movie ? 'text-white' : 'text-slate-500'}>
+                      Movies ({keyInfo.permissions.movie ? 'Allowed' : 'Disabled'})
+                    </span>
+                  </span>
+
+                  <span className="inline-flex items-center gap-1.5 font-medium text-slate-200">
+                    {keyInfo.permissions.anime ? (
+                      <Check className="w-3.5 h-3.5 text-emerald-400" />
+                    ) : (
+                      <X className="w-3.5 h-3.5 text-slate-500" />
+                    )}
+                    <span className={keyInfo.permissions.anime ? 'text-white' : 'text-slate-500'}>
+                      Anime ({keyInfo.permissions.anime ? 'Allowed' : 'Disabled'})
+                    </span>
+                  </span>
+                </div>
+              </div>
             </div>
           )}
         </section>
@@ -439,7 +489,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onNavigateHome }) => {
                 Admin Security
               </h2>
               <p className="text-xs text-slate-400 mt-0.5">
-                Change the password required to access this admin panel.
+                Change the password required to access Abox Admin.
               </p>
             </div>
           </div>

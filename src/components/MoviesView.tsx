@@ -1,6 +1,12 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { AlertCircle, Film, Loader2, Play, RefreshCw, Subtitles, X } from 'lucide-react';
-import { fetchMovies, formatGenres, normalizeQualityOptions } from '../services/mboxApi';
+import {
+  fetchMovies,
+  formatGenres,
+  MBoxApiError,
+  normalizeQualitiesList,
+  normalizeStreamType,
+} from '../services/mboxApi';
 import { Movie } from '../types/mbox';
 import { MediaImage } from './MediaImage';
 
@@ -10,6 +16,7 @@ interface MoviesViewProps {
   onPlayMovie: (movie: Movie) => void;
   selectedMovieExternal?: Movie | null;
   onClearExternalMovie?: () => void;
+  onPermissionDenied?: () => void;
 }
 
 export const MoviesView: React.FC<MoviesViewProps> = ({
@@ -18,10 +25,12 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
   onPlayMovie,
   selectedMovieExternal,
   onClearExternalMovie,
+  onPermissionDenied,
 }) => {
   const [movies, setMovies] = useState<Movie[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [isDomainLocked, setIsDomainLocked] = useState(false);
   const [selectedMovie, setSelectedMovie] = useState<Movie | null>(null);
 
   useEffect(() => {
@@ -34,11 +43,21 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
     async (signal?: AbortSignal) => {
       setLoading(true);
       setError(null);
+      setIsDomainLocked(false);
       try {
         const list = await fetchMovies(apiUrl, apiKey, signal);
         setMovies(list);
       } catch (err) {
         if ((err as Error).name !== 'AbortError') {
+          if (err instanceof MBoxApiError) {
+            if (err.code === 'PERMISSION_DENIED') {
+              onPermissionDenied?.();
+              return;
+            }
+            if (err.code === 'DOMAIN_LOCKED') {
+              setIsDomainLocked(true);
+            }
+          }
           setError((err as Error).message || 'Failed to load movies.');
           setMovies([]);
         }
@@ -46,7 +65,7 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
         setLoading(false);
       }
     },
-    [apiUrl, apiKey]
+    [apiUrl, apiKey, onPermissionDenied]
   );
 
   useEffect(() => {
@@ -73,16 +92,20 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
     return (
       <div className="rounded-xl border border-rose-500/30 bg-rose-950/20 p-6 text-center max-w-lg mx-auto">
         <AlertCircle className="w-8 h-8 text-rose-400 mx-auto mb-2.5" />
-        <h3 className="text-sm font-semibold text-white">Unable to load movies</h3>
+        <h3 className="text-sm font-semibold text-white">
+          {isDomainLocked ? 'API Key Domain Locked' : 'Unable to load movies'}
+        </h3>
         <p className="text-xs text-slate-300 mt-1">{error}</p>
-        <button
-          type="button"
-          onClick={() => loadMovies()}
-          className="mt-4 inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-xs font-semibold text-white transition-colors"
-        >
-          <RefreshCw className="w-3.5 h-3.5" />
-          Try Again
-        </button>
+        {!isDomainLocked && (
+          <button
+            type="button"
+            onClick={() => loadMovies()}
+            className="mt-4 inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-xs font-semibold text-white transition-colors cursor-pointer"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            Try Again
+          </button>
+        )}
       </div>
     );
   }
@@ -99,9 +122,32 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
     );
   }
 
+  const selectedQualities = selectedMovie
+    ? normalizeQualitiesList(
+        selectedMovie.playUrl,
+        normalizeStreamType(selectedMovie.streamType),
+        selectedMovie.qualities
+      )
+    : [];
+
   return (
     <div className="space-y-6">
-      {/* Movie Detail Modal / Panel */}
+      <div className="flex items-center justify-between gap-4">
+        <p className="text-xs text-slate-400 tabular-nums">
+          {movies.length} {movies.length === 1 ? 'Movie' : 'Movies'}
+        </p>
+        <button
+          type="button"
+          onClick={() => loadMovies()}
+          title="Refresh movies"
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-white/10 bg-[#141720] hover:bg-[#1B1F2B] text-xs font-medium text-slate-300 hover:text-white transition-colors cursor-pointer"
+        >
+          <RefreshCw className="w-3.5 h-3.5" />
+          Refresh
+        </button>
+      </div>
+
+      {/* Movie Detail Modal */}
       {selectedMovie && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm"
@@ -109,9 +155,10 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
           aria-modal="true"
           aria-labelledby="movie-detail-title"
           onClick={closeDetail}
+          onContextMenu={(e) => e.preventDefault()}
         >
           <div
-            className="relative w-full max-w-3xl rounded-2xl border border-white/10 bg-[#12141C] overflow-hidden shadow-2xl max-h-[90vh] flex flex-col"
+            className="relative w-full max-w-3xl rounded-2xl border border-white/10 bg-[#12141C] overflow-hidden shadow-2xl max-h-[90vh] flex flex-col select-none"
             onClick={(e) => e.stopPropagation()}
           >
             {/* Banner Header */}
@@ -169,7 +216,7 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
                     {formatGenres(selectedMovie.genre) && (
                       <span>{formatGenres(selectedMovie.genre)}</span>
                     )}
-                    {selectedMovie.subtitleUrl && (
+                    {selectedMovie.subtitlePlayUrl && (
                       <>
                         <span aria-hidden="true">·</span>
                         <span className="inline-flex items-center gap-1 text-slate-300">
@@ -178,18 +225,10 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
                         </span>
                       </>
                     )}
-                    {normalizeQualityOptions(selectedMovie.videoUrl, selectedMovie.qualityUrls)
-                      .length > 1 && (
+                    {selectedQualities.length > 1 && (
                       <>
                         <span aria-hidden="true">·</span>
-                        <span>
-                          {normalizeQualityOptions(
-                            selectedMovie.videoUrl,
-                            selectedMovie.qualityUrls
-                          )
-                            .map((q) => q.label)
-                            .join(' / ')}
-                        </span>
+                        <span>{selectedQualities.map((q) => q.label).join(' / ')}</span>
                       </>
                     )}
                   </div>
@@ -234,7 +273,8 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
               key={movie.id}
               type="button"
               onClick={() => setSelectedMovie(movie)}
-              className="group text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 rounded-xl cursor-pointer"
+              onContextMenu={(e) => e.preventDefault()}
+              className="group text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 rounded-xl cursor-pointer select-none"
             >
               <div className="relative aspect-[2/3] w-full rounded-xl overflow-hidden border border-white/10 bg-[#12151D]">
                 <MediaImage

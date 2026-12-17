@@ -4,19 +4,55 @@ import {
   CategoryItem,
   Channel,
   KeyInfo,
+  KeyPermissions,
+  MBoxErrorCode,
   Movie,
-  QualityOption,
-  RawQualityUrls,
   SearchResults,
+  StreamQuality,
+  StreamType,
 } from '../types/mbox';
 import { normalizeApiUrl } from './storage';
 
+export const KEY_BLOCKED_EVENT = 'mbox-key-blocked';
+
+export class MBoxApiError extends Error {
+  code: MBoxErrorCode;
+
+  constructor(message: string, code: MBoxErrorCode = 'UNKNOWN') {
+    super(message);
+    this.name = 'MBoxApiError';
+    this.code = code;
+  }
+}
+
 interface ApiEnvelope<T> {
   ok?: boolean;
+  code?: string;
   count?: number;
   data?: T;
   error?: string;
   message?: string;
+}
+
+function parseErrorCode(rawCode?: unknown): MBoxErrorCode {
+  const upper = typeof rawCode === 'string' ? rawCode.trim().toUpperCase() : '';
+  if (
+    upper === 'PAUSED' ||
+    upper === 'EXPIRED' ||
+    upper === 'DOMAIN_LOCKED' ||
+    upper === 'PERMISSION_DENIED'
+  ) {
+    return upper;
+  }
+  return 'UNKNOWN';
+}
+
+function notifyIfBlocked(code: MBoxErrorCode, message: string): void {
+  if (code === 'PAUSED' || code === 'EXPIRED') {
+    window.dispatchEvent(
+      new CustomEvent(KEY_BLOCKED_EVENT, { detail: { code, message } })
+    );
+  }
 }
 
 async function mboxFetch<T>(
@@ -28,7 +64,7 @@ async function mboxFetch<T>(
   const base = normalizeApiUrl(apiUrl);
   const key = (apiKey || '').trim();
   if (!key) {
-    throw new Error('API key not set — go to Admin Panel and add your API key');
+    throw new MBoxApiError('API key not set — add it in Admin', 'MISSING_KEY');
   }
 
   const res = await fetch(`${base}${path}`, {
@@ -45,13 +81,16 @@ async function mboxFetch<T>(
     json = (await res.json()) as ApiEnvelope<T> & Record<string, unknown>;
   } catch {
     if (!res.ok) {
-      throw new Error(`Request failed with status ${res.status}`);
+      throw new MBoxApiError(`Request failed with status ${res.status}`, 'UNKNOWN');
     }
-    throw new Error('Invalid JSON response from server');
+    throw new MBoxApiError('Invalid JSON response from server', 'UNKNOWN');
   }
 
   if (json.ok === false || !res.ok) {
-    throw new Error(json.error || json.message || `API error (${res.status})`);
+    const code = parseErrorCode(json.code);
+    const message = json.error || json.message || `API error (${res.status})`;
+    notifyIfBlocked(code, message);
+    throw new MBoxApiError(message, code);
   }
 
   if (json.data !== undefined) {
@@ -61,65 +100,109 @@ async function mboxFetch<T>(
   return json as unknown as T;
 }
 
-export function buildProxyUrl(params: {
-  apiUrl: string;
-  apiKey: string;
-  streamUrl: string;
-  userAgent?: string;
-  referer?: string;
-}): string {
-  const base = normalizeApiUrl(params.apiUrl);
-  const key = encodeURIComponent((params.apiKey || '').trim());
-  const target = encodeURIComponent(params.streamUrl);
-  let url = `${base}/api/stream?url=${target}&key=${key}`;
-  if (params.userAgent && params.userAgent.trim()) {
-    url += `&ua=${encodeURIComponent(params.userAgent.trim())}`;
+export function normalizeStreamType(rawType?: string): StreamType {
+  const lower = (rawType || '').trim().toLowerCase();
+  if (lower === 'dash' || lower === 'mpd') return 'dash';
+  if (lower === 'file' || lower === 'mp4' || lower === 'mkv' || lower === 'direct') {
+    return 'file';
   }
-  if (params.referer && params.referer.trim()) {
-    url += `&referer=${encodeURIComponent(params.referer.trim())}`;
-  }
-  return url;
+  return 'hls';
 }
 
-export function normalizeQualityOptions(
-  defaultUrl: string,
-  qualityUrls?: RawQualityUrls
-): QualityOption[] {
-  const options: QualityOption[] = [];
-  const seenUrls = new Set<string>();
+export function buildFinalPlayUrl(
+  playUrl: string,
+  apiKey: string,
+  apiUrl?: string
+): string {
+  const trimmed = (playUrl || '').trim();
+  if (!trimmed) return '';
+  const base =
+    trimmed.startsWith('/') && apiUrl
+      ? `${normalizeApiUrl(apiUrl)}${trimmed}`
+      : trimmed;
+  const separator = base.includes('?') ? '&' : '?';
+  return `${base}${separator}key=${encodeURIComponent((apiKey || '').trim())}`;
+}
 
-  if (qualityUrls && typeof qualityUrls === 'object') {
-    if (Array.isArray(qualityUrls)) {
-      for (const item of qualityUrls) {
-        if (!item || typeof item !== 'object') continue;
-        const url = item.url || item.streamUrl || item.videoUrl;
-        const label = item.quality || item.label || item.name || item.resolution;
-        if (url && typeof url === 'string' && !seenUrls.has(url)) {
-          seenUrls.add(url);
-          options.push({ label: String(label || 'Stream'), url });
-        }
-      }
-    } else {
-      for (const [label, url] of Object.entries(qualityUrls)) {
-        if (typeof url === 'string' && url.trim() && !seenUrls.has(url)) {
-          seenUrls.add(url);
-          options.push({ label, url });
-        }
-      }
+export function normalizeQualitiesList(
+  defaultPlayUrl: string,
+  defaultStreamType: StreamType,
+  qualities?: StreamQuality[]
+): Array<{ label: string; playUrl: string; streamType: StreamType }> {
+  const list: Array<{ label: string; playUrl: string; streamType: StreamType }> = [];
+  const seen = new Set<string>();
+
+  if (Array.isArray(qualities)) {
+    for (const q of qualities) {
+      if (!q || typeof q !== 'object' || !q.playUrl) continue;
+      if (seen.has(q.playUrl)) continue;
+      seen.add(q.playUrl);
+      list.push({
+        label: String(q.label || 'Stream'),
+        playUrl: q.playUrl,
+        streamType: normalizeStreamType(q.streamType || defaultStreamType),
+      });
     }
   }
 
-  if (defaultUrl && !seenUrls.has(defaultUrl)) {
-    options.unshift({ label: options.length > 0 ? 'Default' : 'Auto', url: defaultUrl });
+  if (defaultPlayUrl && !seen.has(defaultPlayUrl)) {
+    list.unshift({
+      label: list.length > 0 ? 'Default' : 'Auto',
+      playUrl: defaultPlayUrl,
+      streamType: defaultStreamType,
+    });
   }
 
-  return options;
+  return list;
 }
 
 export function formatGenres(genre?: string | string[]): string {
   if (!genre) return '';
   if (Array.isArray(genre)) return genre.filter(Boolean).join(' · ');
   return genre;
+}
+
+export async function checkStreamKeyStatus(
+  apiUrl: string,
+  apiKey: string,
+  finalStreamUrl?: string
+): Promise<{ blockedCode?: 'PAUSED' | 'EXPIRED'; message?: string }> {
+  // First try inspecting the stream URL if provided via a lightweight range/abortable fetch,
+  // or check /api/key-info once (no loop) to see if key became PAUSED/EXPIRED.
+  try {
+    if (finalStreamUrl) {
+      const controller = new AbortController();
+      const res = await fetch(finalStreamUrl, {
+        method: 'GET',
+        headers: { Range: 'bytes=0-1' },
+        signal: controller.signal,
+      });
+      const contentType = res.headers.get('content-type') || '';
+      if (contentType.includes('application/json')) {
+        const json = (await res.json()) as ApiEnvelope<unknown>;
+        const code = parseErrorCode(json.code);
+        if (code === 'PAUSED' || code === 'EXPIRED') {
+          const msg = json.error || json.message || code;
+          notifyIfBlocked(code, msg);
+          return { blockedCode: code, message: msg };
+        }
+      } else {
+        controller.abort();
+      }
+    }
+  } catch {
+    // Ignore CORS/abort errors on direct stream probe and fall through to /api/key-info
+  }
+
+  try {
+    await fetchKeyInfo(apiUrl, apiKey);
+    return {};
+  } catch (err) {
+    if (err instanceof MBoxApiError && (err.code === 'PAUSED' || err.code === 'EXPIRED')) {
+      return { blockedCode: err.code, message: err.message };
+    }
+    return {};
+  }
 }
 
 export async function fetchCategories(
@@ -231,6 +314,15 @@ export async function fetchKeyInfo(
     obj.owner ?? obj.keyOwner ?? obj.name ?? obj.user ?? obj.email ?? obj.label ?? 'Unknown'
   );
 
+  const rawPerms = obj.permissions as Record<string, unknown> | undefined;
+  const permissions: KeyPermissions = rawPerms && typeof rawPerms === 'object'
+    ? {
+        tv: Boolean(rawPerms.tv),
+        movie: Boolean(rawPerms.movie ?? rawPerms.movies),
+        anime: Boolean(rawPerms.anime),
+      }
+    : { tv: true, movie: true, anime: true };
+
   const rawExpiry =
     obj.expiryDate ?? obj.expiresAt ?? obj.expiry ?? obj.expires_at ?? obj.validUntil;
   let expiryDate = 'Never / Unlimited';
@@ -269,6 +361,7 @@ export async function fetchKeyInfo(
 
   return {
     owner,
+    permissions,
     expiryDate,
     daysLeft,
     requestCount,

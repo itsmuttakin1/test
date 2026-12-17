@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import * as dashjs from 'dashjs';
 import Hls from 'hls.js';
 import {
   AlertTriangle,
@@ -10,8 +11,12 @@ import {
   Subtitles,
   X,
 } from 'lucide-react';
-import { buildProxyUrl, normalizeQualityOptions } from '../services/mboxApi';
-import { PlaybackItem } from '../types/mbox';
+import {
+  buildFinalPlayUrl,
+  checkStreamKeyStatus,
+  normalizeQualitiesList,
+} from '../services/mboxApi';
+import { PlaybackItem, StreamType } from '../types/mbox';
 
 interface VideoPlayerProps {
   item: PlaybackItem;
@@ -22,14 +27,6 @@ interface VideoPlayerProps {
   onNextEpisode?: () => void;
   hasPrevEpisode?: boolean;
   hasNextEpisode?: boolean;
-}
-
-function isDirectFileUrl(url: string): boolean {
-  return /\.(mp4|mkv|webm|mov|m4v|avi)(\?|#|$)/i.test(url);
-}
-
-function isHlsUrl(url: string): boolean {
-  return /\.m3u8(\?|#|$)/i.test(url) || /m3u8/i.test(url);
 }
 
 export const VideoPlayer: React.FC<VideoPlayerProps> = ({
@@ -44,58 +41,83 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const hlsRef = useRef<Hls | null>(null);
+  const dashRef = useRef<dashjs.MediaPlayerClass | null>(null);
   const resumeTimeRef = useRef<number>(0);
 
   const qualityOptions = useMemo(
-    () => normalizeQualityOptions(item.streamUrl, item.qualityUrls),
-    [item.streamUrl, item.qualityUrls]
+    () => normalizeQualitiesList(item.playUrl, item.streamType, item.qualities),
+    [item.playUrl, item.streamType, item.qualities]
   );
 
   const [selectedQualityIndex, setSelectedQualityIndex] = useState(0);
+  const [overrideMethod, setOverrideMethod] = useState<StreamType | null>(null);
+  const [fallbackTried, setFallbackTried] = useState(false);
+
   const [hlsLevels, setHlsLevels] = useState<Array<{ index: number; label: string }>>([]);
   const [selectedHlsLevel, setSelectedHlsLevel] = useState<number>(-1);
   const [isLoading, setIsLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
 
-  // Reset quality selection when item changes
+  // Reset state whenever the media item or chosen quality changes
   useEffect(() => {
     setSelectedQualityIndex(0);
+    setOverrideMethod(null);
+    setFallbackTried(false);
     setHlsLevels([]);
     setSelectedHlsLevel(-1);
     resumeTimeRef.current = 0;
-  }, [item.id, item.streamUrl]);
+  }, [item.id, item.playUrl]);
 
-  const activeRawUrl =
-    qualityOptions[selectedQualityIndex]?.url || item.streamUrl;
+  const activeQuality = qualityOptions[selectedQualityIndex] || {
+    label: 'Auto',
+    playUrl: item.playUrl,
+    streamType: item.streamType,
+  };
 
-  const proxyUrl = useMemo(() => {
-    if (!activeRawUrl) return '';
-    return buildProxyUrl({
-      apiUrl,
-      apiKey,
-      streamUrl: activeRawUrl,
-      userAgent: item.userAgent,
-      referer: item.referer,
-    });
-  }, [apiUrl, apiKey, activeRawUrl, item.userAgent, item.referer]);
+  const activeMethod: StreamType = overrideMethod ?? activeQuality.streamType;
+
+  const finalUrl = useMemo(() => {
+    return buildFinalPlayUrl(activeQuality.playUrl, apiKey, apiUrl);
+  }, [activeQuality.playUrl, apiKey, apiUrl]);
+
+  const finalSubtitleUrl = useMemo(() => {
+    if (!item.subtitlePlayUrl) return '';
+    return buildFinalPlayUrl(item.subtitlePlayUrl, apiKey, apiUrl);
+  }, [item.subtitlePlayUrl, apiKey, apiUrl]);
 
   useEffect(() => {
     const video = videoRef.current;
-    if (!video || !proxyUrl) return;
+    if (!video || !finalUrl) return;
 
     setIsLoading(true);
     setErrorMsg(null);
     setHlsLevels([]);
     setSelectedHlsLevel(-1);
 
-    // Clean up previous Hls instance
-    if (hlsRef.current) {
-      hlsRef.current.destroy();
-      hlsRef.current = null;
-    }
+    // Destroy old Hls / Dash instances and clear video.src before playing something new
+    const cleanupPlayers = () => {
+      if (hlsRef.current) {
+        hlsRef.current.destroy();
+        hlsRef.current = null;
+      }
+      if (dashRef.current) {
+        try {
+          dashRef.current.reset();
+        } catch {
+          // ignore reset errors
+        }
+        dashRef.current = null;
+      }
+      video.pause();
+      video.removeAttribute('src');
+      video.load();
+    };
+
+    cleanupPlayers();
 
     let cancelled = false;
+    let hlsNetworkRetried = false;
 
     const restoreAndPlay = () => {
       if (cancelled) return;
@@ -103,81 +125,107 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         try {
           video.currentTime = resumeTimeRef.current;
         } catch {
-          // Ignore seek errors before ready
+          // ignore seek before ready
         }
         resumeTimeRef.current = 0;
       }
       video.play().catch(() => {
-        // Autoplay may be blocked by browser policy; controls remain usable
+        // Autoplay may be blocked; native controls remain active
       });
     };
 
-    const attachDirectSrc = () => {
-      video.src = proxyUrl;
-      video.load();
+    const handleFatalFailure = async (message: string) => {
+      if (cancelled) return;
+
+      // First check if the API key is PAUSED or EXPIRED (fires global full-screen blocker)
+      const status = await checkStreamKeyStatus(apiUrl, apiKey, finalUrl);
+      if (cancelled || status.blockedCode) return;
+
+      // Retry once with the other method (hls <-> file; dash -> hls) before showing an error
+      if (!fallbackTried) {
+        const nextMethod: StreamType =
+          activeMethod === 'hls' ? 'file' : activeMethod === 'file' ? 'hls' : 'hls';
+        setFallbackTried(true);
+        setOverrideMethod(nextMethod);
+        return;
+      }
+
+      setIsLoading(false);
+      setErrorMsg(message);
     };
 
-    const shouldTryHls =
-      !isDirectFileUrl(activeRawUrl) &&
-      (isHlsUrl(activeRawUrl) || item.kind === 'live');
+    if (activeMethod === 'dash') {
+      try {
+        const player = dashjs.MediaPlayer().create();
+        dashRef.current = player;
+        player.initialize(video, finalUrl, true);
 
-    if (shouldTryHls && Hls.isSupported()) {
-      const hls = new Hls({
-        enableWorker: true,
-        lowLatencyMode: item.kind === 'live',
-        backBufferLength: 60,
-      });
-      hlsRef.current = hls;
-
-      hls.loadSource(proxyUrl);
-      hls.attachMedia(video);
-
-      hls.on(Hls.Events.MANIFEST_PARSED, (_event, data) => {
-        if (cancelled) return;
-        setIsLoading(false);
-        if (data.levels && data.levels.length > 1) {
-          const levels = data.levels.map((lvl, idx) => ({
-            index: idx,
-            label: lvl.height ? `${lvl.height}p` : `Level ${idx + 1}`,
-          }));
-          setHlsLevels(levels);
-        }
-        restoreAndPlay();
-      });
-
-      hls.on(Hls.Events.ERROR, (_event, data) => {
-        if (cancelled || !data.fatal) return;
-
-        // If an extensionless live stream isn't actually HLS, fall back to direct <video src>
-        if (
-          !isHlsUrl(activeRawUrl) &&
-          data.details === Hls.ErrorDetails.MANIFEST_PARSING_ERROR
-        ) {
-          hls.destroy();
-          hlsRef.current = null;
-          attachDirectSrc();
-          return;
-        }
-
-        if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
-          setErrorMsg('Stream network error. Check your API key or try another source.');
+        player.on(dashjs.MediaPlayer.events.STREAM_INITIALIZED, () => {
+          if (cancelled) return;
           setIsLoading(false);
-        } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
-          hls.recoverMediaError();
-        } else {
-          setErrorMsg('Unable to play this HLS stream in the browser.');
+          restoreAndPlay();
+        });
+
+        player.on(dashjs.MediaPlayer.events.ERROR, () => {
+          if (cancelled) return;
+          handleFatalFailure('Unable to load DASH stream. Please retry.');
+        });
+      } catch {
+        handleFatalFailure('DASH playback is not supported for this stream.');
+      }
+    } else if (activeMethod === 'hls') {
+      if (Hls.isSupported()) {
+        const hls = new Hls({
+          enableWorker: true,
+          lowLatencyMode: item.kind === 'live',
+          backBufferLength: 60,
+        });
+        hlsRef.current = hls;
+
+        hls.loadSource(finalUrl);
+        hls.attachMedia(video);
+
+        hls.on(Hls.Events.MANIFEST_PARSED, (_event, data) => {
+          if (cancelled) return;
           setIsLoading(false);
-        }
-      });
-    } else if (
-      shouldTryHls &&
-      video.canPlayType('application/vnd.apple.mpegurl')
-    ) {
-      // Safari native HLS
-      attachDirectSrc();
+          if (data.levels && data.levels.length > 1) {
+            const levels = data.levels.map((lvl, idx) => ({
+              index: idx,
+              label: lvl.height ? `${lvl.height}p` : `Level ${idx + 1}`,
+            }));
+            setHlsLevels(levels);
+          }
+          restoreAndPlay();
+        });
+
+        hls.on(Hls.Events.ERROR, (_event, data) => {
+          if (cancelled || !data.fatal) return;
+
+          if (data.type === Hls.ErrorTypes.NETWORK_ERROR && !hlsNetworkRetried) {
+            hlsNetworkRetried = true;
+            hls.startLoad();
+            return;
+          }
+
+          if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+            hls.recoverMediaError();
+            return;
+          }
+
+          handleFatalFailure('Unable to load this stream. Please check your connection or retry.');
+        });
+      } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
+        // Safari / iOS native HLS
+        video.src = finalUrl;
+        video.load();
+      } else {
+        handleFatalFailure('HLS playback is not supported in this browser.');
+      }
     } else {
-      // Direct MP4 / MKV / WebM
-      attachDirectSrc();
+      // Direct file playback ('file')
+      video.src = finalUrl;
+      video.load();
+      video.play().catch(() => {});
     }
 
     const handleCanPlay = () => {
@@ -211,9 +259,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     };
 
     const handleVideoError = () => {
-      if (cancelled || hlsRef.current) return;
-      setIsLoading(false);
-      setErrorMsg('Playback failed. The stream URL may be offline or unsupported.');
+      if (cancelled || hlsRef.current || dashRef.current) return;
+      handleFatalFailure('Playback failed. The stream may have expired or is offline.');
     };
 
     video.addEventListener('canplay', handleCanPlay);
@@ -229,19 +276,17 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       video.removeEventListener('waiting', handleWaiting);
       video.removeEventListener('playing', handlePlaying);
       video.removeEventListener('error', handleVideoError);
-      if (hlsRef.current) {
-        hlsRef.current.destroy();
-        hlsRef.current = null;
-      }
-      video.removeAttribute('src');
-      video.load();
+      cleanupPlayers();
     };
-  }, [proxyUrl, activeRawUrl, item.kind, reloadNonce]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [finalUrl, activeMethod, item.kind, reloadNonce]);
 
   const handleQualityChange = (idx: number) => {
     if (videoRef.current && item.kind !== 'live') {
       resumeTimeRef.current = videoRef.current.currentTime || 0;
     }
+    setOverrideMethod(null);
+    setFallbackTried(false);
     setSelectedQualityIndex(idx);
   };
 
@@ -252,10 +297,18 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     }
   };
 
+  const handleRetry = () => {
+    setOverrideMethod(null);
+    setFallbackTried(false);
+    setErrorMsg(null);
+    setReloadNonce((n) => n + 1);
+  };
+
   return (
     <section
       aria-label="Video Player"
-      className="rounded-xl border border-white/10 bg-[#111319] overflow-hidden shadow-2xl"
+      onContextMenu={(e) => e.preventDefault()}
+      className="rounded-xl border border-white/10 bg-[#111319] overflow-hidden shadow-2xl select-none"
     >
       {/* Top Player Control Strip */}
       <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 border-b border-white/10 bg-[#141720]">
@@ -283,7 +336,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                 type="button"
                 onClick={onPrevEpisode}
                 disabled={!hasPrevEpisode}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-white/5 text-slate-200 hover:bg-white/10 disabled:opacity-35 disabled:pointer-events-none transition-colors whitespace-nowrap"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-white/5 text-slate-200 hover:bg-white/10 disabled:opacity-35 disabled:pointer-events-none transition-colors whitespace-nowrap cursor-pointer"
               >
                 <ChevronLeft className="w-3.5 h-3.5" />
                 Prev
@@ -292,7 +345,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                 type="button"
                 onClick={onNextEpisode}
                 disabled={!hasNextEpisode}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-white/5 text-slate-200 hover:bg-white/10 disabled:opacity-35 disabled:pointer-events-none transition-colors whitespace-nowrap"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-white/5 text-slate-200 hover:bg-white/10 disabled:opacity-35 disabled:pointer-events-none transition-colors whitespace-nowrap cursor-pointer"
               >
                 Next
                 <ChevronRight className="w-3.5 h-3.5" />
@@ -300,7 +353,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             </div>
           )}
 
-          {/* Explicit qualityUrls selector */}
+          {/* Qualities selector from API qualities[] */}
           {qualityOptions.length > 1 && (
             <div className="flex items-center gap-1.5 bg-white/5 rounded-lg px-2 py-1 border border-white/10">
               <Settings2 className="w-3.5 h-3.5 text-slate-400 shrink-0" />
@@ -311,7 +364,11 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                 className="bg-transparent text-xs font-medium text-slate-200 focus:outline-none cursor-pointer pr-1"
               >
                 {qualityOptions.map((opt, idx) => (
-                  <option key={`${opt.label}-${idx}`} value={idx} className="bg-[#141720] text-white">
+                  <option
+                    key={`${opt.label}-${idx}`}
+                    value={idx}
+                    className="bg-[#141720] text-white"
+                  >
                     {opt.label}
                   </option>
                 ))}
@@ -319,7 +376,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             </div>
           )}
 
-          {/* Adaptive HLS levels when qualityUrls only has 1 entry */}
+          {/* Adaptive HLS levels when qualities[] has single entry */}
           {qualityOptions.length <= 1 && hlsLevels.length > 1 && (
             <div className="flex items-center gap-1.5 bg-white/5 rounded-lg px-2 py-1 border border-white/10">
               <Settings2 className="w-3.5 h-3.5 text-slate-400 shrink-0" />
@@ -341,7 +398,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             </div>
           )}
 
-          {item.subtitleUrl && (
+          {finalSubtitleUrl && (
             <span
               className="inline-flex items-center gap-1 text-xs text-slate-400 px-2 py-1"
               title="Subtitles track attached"
@@ -355,7 +412,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Close player"
-            className="inline-flex items-center justify-center w-8 h-8 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 transition-colors"
+            className="inline-flex items-center justify-center w-8 h-8 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
@@ -363,18 +420,24 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       </div>
 
       {/* Video Canvas */}
-      <div className="relative w-full aspect-video bg-black">
+      <div
+        className="relative w-full aspect-video bg-black"
+        onContextMenu={(e) => e.preventDefault()}
+      >
         <video
           ref={videoRef}
           controls
           playsInline
+          controlsList="nodownload noremoteplayback"
+          disablePictureInPicture
+          onContextMenu={(e) => e.preventDefault()}
           poster={item.posterUrl}
           className="w-full h-full object-contain"
         >
-          {item.subtitleUrl && (
+          {finalSubtitleUrl && (
             <track
               kind="subtitles"
-              src={item.subtitleUrl}
+              src={finalSubtitleUrl}
               srcLang="en"
               label="Subtitles"
               default
@@ -386,7 +449,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center bg-black/50 backdrop-blur-[2px]">
             <Loader2 className="w-8 h-8 text-rose-500 animate-spin" />
             <span className="mt-2.5 text-xs font-medium text-slate-300">
-              Connecting via proxy...
+              Loading stream...
             </span>
           </div>
         )}
@@ -398,16 +461,16 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             <div className="mt-4 flex items-center gap-3">
               <button
                 type="button"
-                onClick={() => setReloadNonce((n) => n + 1)}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-xs font-semibold text-white transition-colors"
+                onClick={handleRetry}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-xs font-semibold text-white transition-colors cursor-pointer"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
-                Retry Stream
+                Retry
               </button>
               <button
                 type="button"
                 onClick={onClose}
-                className="px-4 py-2 rounded-lg bg-white/10 hover:bg-white/15 text-xs font-medium text-slate-200 transition-colors"
+                className="px-4 py-2 rounded-lg bg-white/10 hover:bg-white/15 text-xs font-medium text-slate-200 transition-colors cursor-pointer"
               >
                 Close
               </button>

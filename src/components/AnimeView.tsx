@@ -8,7 +8,12 @@ import {
   RefreshCw,
   Subtitles,
 } from 'lucide-react';
-import { fetchAnimeEpisodes, fetchAnimeList, formatGenres } from '../services/mboxApi';
+import {
+  fetchAnimeEpisodes,
+  fetchAnimeList,
+  formatGenres,
+  MBoxApiError,
+} from '../services/mboxApi';
 import { AnimeEpisode, AnimeSeries } from '../types/mbox';
 import { MediaImage } from './MediaImage';
 
@@ -18,6 +23,7 @@ interface AnimeViewProps {
   activeEpisodeId?: string | number | null;
   selectedAnimeExternal?: AnimeSeries | null;
   onClearExternalAnime?: () => void;
+  onPermissionDenied?: () => void;
   onPlayEpisode: (
     series: AnimeSeries,
     episode: AnimeEpisode,
@@ -31,11 +37,13 @@ export const AnimeView: React.FC<AnimeViewProps> = ({
   activeEpisodeId,
   selectedAnimeExternal,
   onClearExternalAnime,
+  onPermissionDenied,
   onPlayEpisode,
 }) => {
   const [animeList, setAnimeList] = useState<AnimeSeries[]>([]);
   const [loadingList, setLoadingList] = useState(true);
   const [listError, setListError] = useState<string | null>(null);
+  const [isDomainLocked, setIsDomainLocked] = useState(false);
 
   const [selectedSeries, setSelectedSeries] = useState<AnimeSeries | null>(null);
   const [episodes, setEpisodes] = useState<AnimeEpisode[]>([]);
@@ -52,11 +60,21 @@ export const AnimeView: React.FC<AnimeViewProps> = ({
     async (signal?: AbortSignal) => {
       setLoadingList(true);
       setListError(null);
+      setIsDomainLocked(false);
       try {
         const list = await fetchAnimeList(apiUrl, apiKey, signal);
         setAnimeList(list);
       } catch (err) {
         if ((err as Error).name !== 'AbortError') {
+          if (err instanceof MBoxApiError) {
+            if (err.code === 'PERMISSION_DENIED') {
+              onPermissionDenied?.();
+              return;
+            }
+            if (err.code === 'DOMAIN_LOCKED') {
+              setIsDomainLocked(true);
+            }
+          }
           setListError((err as Error).message || 'Failed to load anime catalog.');
           setAnimeList([]);
         }
@@ -64,7 +82,7 @@ export const AnimeView: React.FC<AnimeViewProps> = ({
         setLoadingList(false);
       }
     },
-    [apiUrl, apiKey]
+    [apiUrl, apiKey, onPermissionDenied]
   );
 
   useEffect(() => {
@@ -82,6 +100,10 @@ export const AnimeView: React.FC<AnimeViewProps> = ({
         setEpisodes(list);
       } catch (err) {
         if ((err as Error).name !== 'AbortError') {
+          if (err instanceof MBoxApiError && err.code === 'PERMISSION_DENIED') {
+            onPermissionDenied?.();
+            return;
+          }
           setEpisodesError((err as Error).message || 'Failed to load episodes.');
           setEpisodes([]);
         }
@@ -89,7 +111,7 @@ export const AnimeView: React.FC<AnimeViewProps> = ({
         setLoadingEpisodes(false);
       }
     },
-    [apiUrl, apiKey]
+    [apiUrl, apiKey, onPermissionDenied]
   );
 
   useEffect(() => {
@@ -114,7 +136,10 @@ export const AnimeView: React.FC<AnimeViewProps> = ({
 
     const map = new Map<string, AnimeEpisode[]>();
     for (const ep of sorted) {
-      const seasonNum = ep.season !== undefined && ep.season !== null && ep.season !== '' ? String(ep.season) : '1';
+      const seasonNum =
+        ep.season !== undefined && ep.season !== null && ep.season !== ''
+          ? String(ep.season)
+          : '1';
       const label = `Season ${seasonNum}`;
       const existing = map.get(label) || [];
       existing.push(ep);
@@ -131,18 +156,30 @@ export const AnimeView: React.FC<AnimeViewProps> = ({
   if (selectedSeries) {
     const genres = formatGenres(selectedSeries.genre);
     return (
-      <div className="space-y-6">
-        <button
-          type="button"
-          onClick={() => {
-            setSelectedSeries(null);
-            onClearExternalAnime?.();
-          }}
-          className="inline-flex items-center gap-2 text-xs font-medium text-slate-300 hover:text-white transition-colors cursor-pointer"
-        >
-          <ArrowLeft className="w-4 h-4" />
-          Back to Anime Catalog
-        </button>
+      <div className="space-y-6 select-none" onContextMenu={(e) => e.preventDefault()}>
+        <div className="flex items-center justify-between gap-4">
+          <button
+            type="button"
+            onClick={() => {
+              setSelectedSeries(null);
+              onClearExternalAnime?.();
+            }}
+            className="inline-flex items-center gap-2 text-xs font-medium text-slate-300 hover:text-white transition-colors cursor-pointer"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            Back to Anime Catalog
+          </button>
+
+          <button
+            type="button"
+            onClick={() => loadEpisodes(selectedSeries.id)}
+            title="Refresh episode links"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-white/10 bg-[#141720] hover:bg-[#1B1F2B] text-xs font-medium text-slate-300 hover:text-white transition-colors cursor-pointer"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            Refresh
+          </button>
+        </div>
 
         {/* Series Header Banner */}
         <div className="rounded-xl border border-white/10 bg-[#12151D] overflow-hidden">
@@ -219,7 +256,7 @@ export const AnimeView: React.FC<AnimeViewProps> = ({
             <button
               type="button"
               onClick={() => loadEpisodes(selectedSeries.id)}
-              className="mt-3 inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-xs font-semibold text-white transition-colors"
+              className="mt-3 inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-xs font-semibold text-white transition-colors cursor-pointer"
             >
               <RefreshCw className="w-3.5 h-3.5" />
               Retry
@@ -275,7 +312,7 @@ export const AnimeView: React.FC<AnimeViewProps> = ({
                           </p>
                           <div className="flex items-center gap-2 text-xs text-slate-400 mt-0.5">
                             <span>{isPlaying ? 'Playing' : 'Watch now'}</span>
-                            {ep.subtitleUrl && (
+                            {ep.subtitlePlayUrl && (
                               <>
                                 <span aria-hidden="true">·</span>
                                 <span className="inline-flex items-center gap-1">
@@ -313,16 +350,20 @@ export const AnimeView: React.FC<AnimeViewProps> = ({
     return (
       <div className="rounded-xl border border-rose-500/30 bg-rose-950/20 p-6 text-center max-w-lg mx-auto">
         <AlertCircle className="w-8 h-8 text-rose-400 mx-auto mb-2.5" />
-        <h3 className="text-sm font-semibold text-white">Unable to load anime</h3>
+        <h3 className="text-sm font-semibold text-white">
+          {isDomainLocked ? 'API Key Domain Locked' : 'Unable to load anime'}
+        </h3>
         <p className="text-xs text-slate-300 mt-1">{listError}</p>
-        <button
-          type="button"
-          onClick={() => loadAnime()}
-          className="mt-4 inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-xs font-semibold text-white transition-colors"
-        >
-          <RefreshCw className="w-3.5 h-3.5" />
-          Try Again
-        </button>
+        {!isDomainLocked && (
+          <button
+            type="button"
+            onClick={() => loadAnime()}
+            className="mt-4 inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-xs font-semibold text-white transition-colors cursor-pointer"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            Try Again
+          </button>
+        )}
       </div>
     );
   }
@@ -340,48 +381,66 @@ export const AnimeView: React.FC<AnimeViewProps> = ({
   }
 
   return (
-    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4 sm:gap-5">
-      {animeList.map((series) => {
-        const genres = formatGenres(series.genre);
-        return (
-          <button
-            key={series.id}
-            type="button"
-            onClick={() => setSelectedSeries(series)}
-            className="group text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 rounded-xl cursor-pointer"
-          >
-            <div className="relative aspect-[2/3] w-full rounded-xl overflow-hidden border border-white/10 bg-[#12151D]">
-              <MediaImage
-                src={series.posterUrl}
-                alt={series.title}
-                title={series.title}
-                fallbackType="poster"
-                className="w-full h-full object-cover transition-transform duration-200 group-hover:scale-105"
-              />
-              <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-transparent opacity-0 group-hover:opacity-100 transition-opacity flex items-end p-3">
-                <span className="text-xs font-semibold text-white">View Episodes</span>
-              </div>
-            </div>
+    <div className="space-y-6">
+      <div className="flex items-center justify-between gap-4">
+        <p className="text-xs text-slate-400 tabular-nums">
+          {animeList.length} {animeList.length === 1 ? 'Series' : 'Series'}
+        </p>
+        <button
+          type="button"
+          onClick={() => loadAnime()}
+          title="Refresh anime catalog"
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-white/10 bg-[#141720] hover:bg-[#1B1F2B] text-xs font-medium text-slate-300 hover:text-white transition-colors cursor-pointer"
+        >
+          <RefreshCw className="w-3.5 h-3.5" />
+          Refresh
+        </button>
+      </div>
 
-            <div className="mt-2.5 min-w-0 px-0.5">
-              <h3 className="text-sm font-medium text-white truncate group-hover:text-rose-400 transition-colors">
-                {series.title}
-              </h3>
-              <p className="text-xs text-slate-400 truncate mt-0.5">
-                {series.releaseYear ? (
-                  <span className="tabular-nums">{series.releaseYear}</span>
-                ) : null}
-                {series.releaseYear && series.episodeCount !== undefined ? ' · ' : ''}
-                {series.episodeCount !== undefined ? (
-                  <span className="tabular-nums">{series.episodeCount} eps</span>
-                ) : genres ? (
-                  genres
-                ) : null}
-              </p>
-            </div>
-          </button>
-        );
-      })}
+      <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4 sm:gap-5">
+        {animeList.map((series) => {
+          const genres = formatGenres(series.genre);
+          return (
+            <button
+              key={series.id}
+              type="button"
+              onClick={() => setSelectedSeries(series)}
+              onContextMenu={(e) => e.preventDefault()}
+              className="group text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 rounded-xl cursor-pointer select-none"
+            >
+              <div className="relative aspect-[2/3] w-full rounded-xl overflow-hidden border border-white/10 bg-[#12151D]">
+                <MediaImage
+                  src={series.posterUrl}
+                  alt={series.title}
+                  title={series.title}
+                  fallbackType="poster"
+                  className="w-full h-full object-cover transition-transform duration-200 group-hover:scale-105"
+                />
+                <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-transparent opacity-0 group-hover:opacity-100 transition-opacity flex items-end p-3">
+                  <span className="text-xs font-semibold text-white">View Episodes</span>
+                </div>
+              </div>
+
+              <div className="mt-2.5 min-w-0 px-0.5">
+                <h3 className="text-sm font-medium text-white truncate group-hover:text-rose-400 transition-colors">
+                  {series.title}
+                </h3>
+                <p className="text-xs text-slate-400 truncate mt-0.5">
+                  {series.releaseYear ? (
+                    <span className="tabular-nums">{series.releaseYear}</span>
+                  ) : null}
+                  {series.releaseYear && series.episodeCount !== undefined ? ' · ' : ''}
+                  {series.episodeCount !== undefined ? (
+                    <span className="tabular-nums">{series.episodeCount} eps</span>
+                  ) : genres ? (
+                    genres
+                  ) : null}
+                </p>
+              </div>
+            </button>
+          );
+        })}
+      </div>
     </div>
   );
 };
