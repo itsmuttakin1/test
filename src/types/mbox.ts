@@ -4,6 +4,8 @@ export interface StreamQuality {
   label: string;
   playUrl: string;
   streamType?: StreamType | string;
+  format?: string;
+  browserPlayable?: boolean;
 }
 
 export interface KeyPermissions {
@@ -27,6 +29,8 @@ export interface Channel {
   logoUrl?: string;
   playUrl: string;
   streamType?: StreamType | string;
+  format?: string;
+  browserPlayable?: boolean;
   qualities?: StreamQuality[];
   featured?: boolean;
 }
@@ -44,6 +48,8 @@ export interface Movie {
   bannerUrl?: string;
   playUrl: string;
   streamType?: StreamType | string;
+  format?: string;
+  browserPlayable?: boolean;
   qualities?: StreamQuality[];
   subtitlePlayUrl?: string;
   genre?: string | string[];
@@ -69,6 +75,8 @@ export interface AnimeEpisode {
   episode?: number | string;
   playUrl: string;
   streamType?: StreamType | string;
+  format?: string;
+  browserPlayable?: boolean;
   qualities?: StreamQuality[];
   subtitlePlayUrl?: string;
 }
@@ -96,6 +104,8 @@ export interface PlaybackItem {
   subtitle?: string;
   playUrl: string;
   streamType: StreamType;
+  format?: string;
+  browserPlayable?: boolean;
   qualities?: StreamQuality[];
   subtitlePlayUrl?: string;
   posterUrl?: string;

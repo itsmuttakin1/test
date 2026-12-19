@@ -125,8 +125,14 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
   const selectedQualities = selectedMovie
     ? normalizeQualitiesList(
         selectedMovie.playUrl,
-        normalizeStreamType(selectedMovie.streamType),
-        selectedMovie.qualities
+        normalizeStreamType(
+          selectedMovie.streamType,
+          selectedMovie.playUrl,
+          selectedMovie.format
+        ),
+        selectedMovie.qualities,
+        selectedMovie.format,
+        selectedMovie.browserPlayable
       )
     : [];
 

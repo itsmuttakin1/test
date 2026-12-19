@@ -45,8 +45,15 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const resumeTimeRef = useRef<number>(0);
 
   const qualityOptions = useMemo(
-    () => normalizeQualitiesList(item.playUrl, item.streamType, item.qualities),
-    [item.playUrl, item.streamType, item.qualities]
+    () =>
+      normalizeQualitiesList(
+        item.playUrl,
+        item.streamType,
+        item.qualities,
+        item.format,
+        item.browserPlayable
+      ),
+    [item.playUrl, item.streamType, item.qualities, item.format, item.browserPlayable]
   );
 
   const [selectedQualityIndex, setSelectedQualityIndex] = useState(0);
@@ -73,6 +80,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     label: 'Auto',
     playUrl: item.playUrl,
     streamType: item.streamType,
+    format: item.format || '',
+    browserPlayable: item.browserPlayable !== false,
   };
 
   const activeMethod: StreamType = overrideMethod ?? activeQuality.streamType;
@@ -118,6 +127,30 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
     let cancelled = false;
     let hlsNetworkRetried = false;
+    let becameReady = false;
+
+    // MKV/AVI-only source: browsers cannot play it — say so instead of
+    // spinning "Loading stream..." forever.
+    if (!activeQuality.browserPlayable) {
+      setIsLoading(false);
+      setErrorMsg(
+        `This ${item.kind === 'movie' ? 'movie' : 'video'} is only available in ${
+          (activeQuality.format || 'MKV').toUpperCase()
+        } format, which browsers cannot play. Please try another quality or title.`
+      );
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    // Loading timeout: a dead/slow source must not spin forever.
+    const loadTimer = window.setTimeout(() => {
+      if (!cancelled && !becameReady) {
+        handleFatalFailure(
+          'Stream is taking too long to load. The source may be slow or offline — please retry.'
+        );
+      }
+    }, 30000);
 
     const restoreAndPlay = () => {
       if (cancelled) return;
@@ -140,6 +173,14 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       // First check if the API key is PAUSED or EXPIRED (fires global full-screen blocker)
       const status = await checkStreamKeyStatus(apiUrl, apiKey, finalUrl);
       if (cancelled || status.blockedCode) return;
+
+      // Try the next quality/source first (e.g. primary MKV -> MP4 quality)
+      if (selectedQualityIndex + 1 < qualityOptions.length) {
+        setOverrideMethod(null);
+        setFallbackTried(false);
+        setSelectedQualityIndex(selectedQualityIndex + 1);
+        return;
+      }
 
       // Retry once with the other method (hls <-> file; dash -> hls) before showing an error
       if (!fallbackTried) {
@@ -187,6 +228,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
         hls.on(Hls.Events.MANIFEST_PARSED, (_event, data) => {
           if (cancelled) return;
+          becameReady = true;
           setIsLoading(false);
           if (data.levels && data.levels.length > 1) {
             const levels = data.levels.map((lvl, idx) => ({
@@ -230,12 +272,14 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
     const handleCanPlay = () => {
       if (cancelled) return;
+      becameReady = true;
       setIsLoading(false);
       restoreAndPlay();
     };
 
     const handleLoadedMetadata = () => {
       if (cancelled) return;
+      becameReady = true;
       setIsLoading(false);
       if (item.kind !== 'live' && resumeTimeRef.current > 0) {
         try {
@@ -253,6 +297,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
     const handlePlaying = () => {
       if (!cancelled) {
+        becameReady = true;
         setIsLoading(false);
         setErrorMsg(null);
       }
@@ -271,6 +316,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
     return () => {
       cancelled = true;
+      window.clearTimeout(loadTimer);
       video.removeEventListener('canplay', handleCanPlay);
       video.removeEventListener('loadedmetadata', handleLoadedMetadata);
       video.removeEventListener('waiting', handleWaiting);
@@ -428,6 +474,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           ref={videoRef}
           controls
           playsInline
+          preload="auto"
+          crossOrigin="anonymous"
           controlsList="nodownload noremoteplayback"
           disablePictureInPicture
           onContextMenu={(e) => e.preventDefault()}

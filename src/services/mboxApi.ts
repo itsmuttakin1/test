@@ -100,12 +100,49 @@ async function mboxFetch<T>(
   return json as unknown as T;
 }
 
-export function normalizeStreamType(rawType?: string): StreamType {
+const FILE_EXTS = ['mp4', 'mkv', 'webm', 'mov', 'avi', 'm4v', 'ts', 'mp3', 'm4a'];
+const UNPLAYABLE_EXTS = ['mkv', 'avi', 'wmv', 'flv'];
+
+export function streamFormatOf(playUrl?: string, format?: string): string {
+  const fmt = (format || '').trim().toLowerCase().replace(/^\./, '');
+  if (fmt) return fmt;
+  const path = (playUrl || '').split(/[?#]/)[0].toLowerCase();
+  const m = path.match(/\.([a-z0-9]{2,5})$/);
+  return m ? m[1] : '';
+}
+
+export function isBrowserPlayable(
+  playUrl?: string,
+  format?: string,
+  browserPlayable?: boolean
+): boolean {
+  if (typeof browserPlayable === 'boolean') return browserPlayable;
+  const ext = streamFormatOf(playUrl, format);
+  return !UNPLAYABLE_EXTS.includes(ext);
+}
+
+export function normalizeStreamType(
+  rawType?: string,
+  playUrl?: string,
+  format?: string
+): StreamType {
   const lower = (rawType || '').trim().toLowerCase();
   if (lower === 'dash' || lower === 'mpd') return 'dash';
-  if (lower === 'file' || lower === 'mp4' || lower === 'mkv' || lower === 'direct') {
+  if (lower === 'hls' || lower === 'm3u8') return 'hls';
+  if (
+    lower === 'file' ||
+    lower === 'direct' ||
+    lower === 'video' ||
+    FILE_EXTS.includes(lower)
+  ) {
     return 'file';
   }
+  // streamType missing/unknown: infer from the playUrl extension
+  // (new API playUrls look like /api/stream.mp4?t=... / .m3u8 / .mpd).
+  const ext = streamFormatOf(playUrl, format);
+  if (ext === 'm3u8') return 'hls';
+  if (ext === 'mpd') return 'dash';
+  if (FILE_EXTS.includes(ext)) return 'file';
   return 'hls';
 }
 
@@ -124,36 +161,71 @@ export function buildFinalPlayUrl(
   return `${base}${separator}key=${encodeURIComponent((apiKey || '').trim())}`;
 }
 
+export interface QualityOption {
+  label: string;
+  playUrl: string;
+  streamType: StreamType;
+  format: string;
+  browserPlayable: boolean;
+}
+
 export function normalizeQualitiesList(
   defaultPlayUrl: string,
   defaultStreamType: StreamType,
-  qualities?: StreamQuality[]
-): Array<{ label: string; playUrl: string; streamType: StreamType }> {
-  const list: Array<{ label: string; playUrl: string; streamType: StreamType }> = [];
+  qualities?: StreamQuality[],
+  defaultFormat?: string,
+  defaultBrowserPlayable?: boolean
+): QualityOption[] {
+  const list: QualityOption[] = [];
   const seen = new Set<string>();
+
+  const push = (
+    label: string,
+    playUrl: string,
+    streamType: StreamType,
+    format?: string,
+    browserPlayable?: boolean
+  ) => {
+    if (!playUrl || seen.has(playUrl)) return;
+    seen.add(playUrl);
+    list.push({
+      label,
+      playUrl,
+      streamType,
+      format: streamFormatOf(playUrl, format),
+      browserPlayable: isBrowserPlayable(playUrl, format, browserPlayable),
+    });
+  };
+
+  // Default (primary) source first, then the API qualities.
+  push('Default', defaultPlayUrl, defaultStreamType, defaultFormat, defaultBrowserPlayable);
 
   if (Array.isArray(qualities)) {
     for (const q of qualities) {
       if (!q || typeof q !== 'object' || !q.playUrl) continue;
-      if (seen.has(q.playUrl)) continue;
-      seen.add(q.playUrl);
-      list.push({
-        label: String(q.label || 'Stream'),
-        playUrl: q.playUrl,
-        streamType: normalizeStreamType(q.streamType || defaultStreamType),
-      });
+      push(
+        String(q.label || 'Stream'),
+        q.playUrl,
+        normalizeStreamType(q.streamType || defaultStreamType, q.playUrl, q.format),
+        q.format,
+        q.browserPlayable
+      );
     }
   }
 
-  if (defaultPlayUrl && !seen.has(defaultPlayUrl)) {
-    list.unshift({
-      label: list.length > 0 ? 'Default' : 'Auto',
-      playUrl: defaultPlayUrl,
-      streamType: defaultStreamType,
-    });
-  }
+  if (list.length === 1) list[0].label = 'Auto';
 
-  return list;
+  // Browser-playable sources (mp4/webm/hls) before MKV/AVI, which most
+  // browsers cannot play at all — otherwise the player loads forever.
+  return list
+    .map((opt, idx) => ({ opt, idx }))
+    .sort((a, b) => {
+      if (a.opt.browserPlayable !== b.opt.browserPlayable) {
+        return a.opt.browserPlayable ? -1 : 1;
+      }
+      return a.idx - b.idx;
+    })
+    .map(({ opt }) => opt);
 }
 
 export function formatGenres(genre?: string | string[]): string {
@@ -172,6 +244,7 @@ export async function checkStreamKeyStatus(
   try {
     if (finalStreamUrl) {
       const controller = new AbortController();
+      const probeTimer = window.setTimeout(() => controller.abort(), 8000);
       const res = await fetch(finalStreamUrl, {
         method: 'GET',
         headers: { Range: 'bytes=0-1' },
@@ -189,13 +262,20 @@ export async function checkStreamKeyStatus(
       } else {
         controller.abort();
       }
+      window.clearTimeout(probeTimer);
     }
   } catch {
     // Ignore CORS/abort errors on direct stream probe and fall through to /api/key-info
   }
 
   try {
-    await fetchKeyInfo(apiUrl, apiKey);
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 8000);
+    try {
+      await fetchKeyInfo(apiUrl, apiKey, controller.signal);
+    } finally {
+      window.clearTimeout(timer);
+    }
     return {};
   } catch (err) {
     if (err instanceof MBoxApiError && (err.code === 'PAUSED' || err.code === 'EXPIRED')) {
